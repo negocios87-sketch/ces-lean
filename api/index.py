@@ -79,6 +79,7 @@ def _crn_indisponivel():
 # ── Imports do painel ─────────────────────────────────────────
 import csv
 import calendar
+import time
 import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -782,10 +783,24 @@ def report():
     if not API_TOKEN:
         return jsonify({"ok": False, "error": "PIPEDRIVE_TOKEN não configurado."}), 500
     try:
-        return jsonify(gerar_report(*periodo_pedido()))
+        ini, fim = periodo_pedido()
+        t0 = time.time()
+        resp = jsonify(gerar_report(ini, fim))
+        print(f"[/api/report] {ini}..{fim} levou {time.time() - t0:.0f}s")
+        # Cache na borda da Vercel: depois da 1ª busca (lenta), o mesmo período abre na hora.
+        # Período fechado muda pouco (6h); com o mês atual, 10 min. O botão Atualizar ignora o cache (nc=1).
+        if request.args.get("nc"):
+            resp.headers["Cache-Control"] = "no-store"
+        elif fim < ym(hoje_brasil()):
+            resp.headers["Cache-Control"] = "public, s-maxage=21600, stale-while-revalidate=86400"
+        else:
+            resp.headers["Cache-Control"] = "public, s-maxage=600, stale-while-revalidate=1800"
+        return resp
     except Exception as e:
         print("[/api/report]", repr(e))
-        return jsonify({"ok": False, "error": str(e)}), 500
+        resp = jsonify({"ok": False, "error": str(e)})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 500
 
 
 @app.get("/api/debug-ganhos-criados")

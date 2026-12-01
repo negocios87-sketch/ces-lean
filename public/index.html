@@ -1894,11 +1894,11 @@ function updateCmpBtn(){
   if(pdf) pdf.disabled=false;
 }
 
-async function loadData(){
+async function loadData(nc){
   const err=document.getElementById('errBanner');
   err.style.display='none';
   try{
-    const r=await fetch(`/api/report?mes=${MES_FILTRO||''}&mes_ini=${MES_INI||''}`);
+    const r=await fetch(`/api/report?mes=${MES_FILTRO||''}&mes_ini=${MES_INI||''}${nc?'&nc=1':''}`);
     const j=await r.json();
     if(!j.ok)throw new Error(j.error);
     DATA=j;render();renderAnalitica();updateCmpBtn();
@@ -1933,7 +1933,7 @@ async function doRefresh(){
   const btn=document.getElementById('btnRefresh');
   btn.disabled=true;btn.textContent='↺ Atualizando…';
   startLoader('Atualizando…');
-  await loadData();
+  await loadData(true);
   stopLoader();
   btn.disabled=false;btn.textContent='↺ Atualizar';
 }
