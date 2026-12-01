@@ -122,8 +122,9 @@ CAMPOS_ANALITICA = {"renda": "renda", "cargo": "cargo", "idade": "idade", "escol
 MES_NOMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
 
 
-def carimbo() -> str:
-    return (f"CRN {crn.versao()} · Leads: data da última aplicação · Ganhos: data de ganho · "
+def carimbo(ini_ym: str, cur_ym: str) -> str:
+    periodo = ym_label(cur_ym) if ini_ym == cur_ym else f"{ym_label(ini_ym)} a {ym_label(cur_ym)}"
+    return (f"CRN {crn.versao()} · Período: {periodo} · Leads: data da última aplicação · Ganhos: data de ganho · "
             f"Perdidos: data de perda · Valor: bruto · Score: Pontuação do Pipedrive (SC4), só leads com as 4 respostas (idade, formação, renda e cargo), faixas de 2 a 10 · "
             f"Semana: segunda a domingo · Média por dia corrido · "
             f"SLA Ganhos: mesmo score, ganhos do ano por produto vendido")
@@ -302,9 +303,10 @@ def leads_desde(ini: date) -> list[dict]:
     return pipedrive.deals(filter_id=filtro("leads"), updated_since=desde.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
-def carregar(cur_ym: str):
+def carregar(cur_ym: str, ini_ym: str):
     y, m = map(int, cur_ym.split("-"))
-    mes_ini = date(y, m, 1)
+    yi, mi = map(int, ini_ym.split("-"))
+    mes_ini = date(yi, mi, 1)
     mes_fim = date(y, m, calendar.monthrange(y, m)[1])
     weeks = semanas()
     per = janelas(mes_ini, mes_fim, weeks)
@@ -328,6 +330,16 @@ def carregar(cur_ym: str):
 def mes_pedido() -> str:
     p = request.args.get("mes") or ""
     return p if re.fullmatch(r"\d{4}-\d{2}", p) else ym(hoje_brasil())
+
+
+def periodo_pedido() -> tuple[str, str]:
+    """(mês inicial, mês final). O mês inicial só vale se for um mês FECHADO e anterior ao final;
+    senão o painel mostra só o mês final, como sempre."""
+    fim = mes_pedido()
+    ini = request.args.get("mes_ini") or ""
+    if re.fullmatch(r"\d{4}-\d{2}", ini) and ini < fim and ini < ym(hoje_brasil()):
+        return ini, fim
+    return fim, fim
 
 
 def deal_resumo(deal: dict, usuarios: dict, opcoes_np: dict) -> dict:
@@ -359,20 +371,25 @@ def empty():
     }
 
 
-def gerar_report(cur_ym: str) -> dict:
-    B = carregar(cur_ym)
+def gerar_report(ini_ym: str, cur_ym: str) -> dict:
+    """Período = do 1º dia de ini_ym ao último dia de cur_ym (ini_ym == cur_ym: um mês só)."""
+    B = carregar(cur_ym, ini_ym)
+    multi = ini_ym != cur_ym
     usuarios, opcoes_np, nomes_etapa = B["usuarios"], B["opcoes_np"], B["etapas"]
     mes_ini, mes_fim, weeks = B["mes_ini"], B["mes_fim"], B["weeks"]
     w_set = set(weeks)
     prev_ym, prev2_ym = add_months(cur_ym, -1), add_months(cur_ym, -2)
+    no_periodo = lambda dia: bool(dia) and ini_ym <= ym(dia) <= cur_ym
     all_days = [(mes_ini + timedelta(days=i)).isoformat() for i in range((mes_fim - mes_ini).days + 1)]
 
-    def categoria(deal):
-        """Origem temporal: mês da última aplicação do lead (mesmo eixo dos leads)."""
+    def categoria(deal, dia_evento):
+        """Origem temporal: mês da última aplicação do lead em relação ao mês da venda/perda
+        (num mês só, é o mesmo cálculo de sempre; no período, cada deal usa o seu mês)."""
         a = ym(data_aplicacao(deal))
         if a is None:
             return "sem"
-        return {cur_ym: "cur", prev_ym: "prev", prev2_ym: "prev2"}.get(a, "antes")
+        e = ym(dia_evento)
+        return {e: "cur", add_months(e, -1): "prev", add_months(e, -2): "prev2"}.get(a, "antes")
 
     D = {"LEAN": empty(), "CES": empty()}
 
@@ -384,7 +401,7 @@ def gerar_report(cur_ym: str) -> dict:
         dia_ap = data_aplicacao(deal)
         if dia_ap is None:
             continue
-        no_mes = ym(dia_ap) == cur_ym
+        no_mes = no_periodo(dia_ap)
         w = inicio_semana(dia_ap)
         if not no_mes and w not in w_set:
             continue
@@ -462,9 +479,9 @@ def gerar_report(cur_ym: str) -> dict:
             continue
         vistos.add(deal["id"])
         dia = data_brasil(deal.get("won_time"))
-        no_mes, w, d = ym(dia) == cur_ym, inicio_semana(dia), dia.isoformat()
+        no_mes, w, d = no_periodo(dia), inicio_semana(dia), dia.isoformat()
         val = numero(deal.get("value"))
-        cat = categoria(deal)
+        cat = categoria(deal, dia)
         resumo = deal_resumo(deal, usuarios, opcoes_np)
 
         for camp in leads_de(deal):                     # por campanha
@@ -520,9 +537,9 @@ def gerar_report(cur_ym: str) -> dict:
         if not alvos:
             continue
         dia = data_brasil(deal.get("lost_time"))
-        no_mes, w, d = ym(dia) == cur_ym, inicio_semana(dia), dia.isoformat()
+        no_mes, w, d = no_periodo(dia), inicio_semana(dia), dia.isoformat()
         motivo = p1_motivo_perda.motivo(deal)
-        cat = categoria(deal)
+        cat = categoria(deal, dia)
         sc = score_painel(deal)
         fx = faixa_score(sc)
         negoc = en1_etapa_negociacao.eh_negociacao(deal)
@@ -559,13 +576,17 @@ def gerar_report(cur_ym: str) -> dict:
                     rr[raw.lower()] = rr.get(raw.lower(), 0) + 1
 
     # ── Serialização (mesmo formato do backend antigo) ────────
-    cat_labels = {
-        "cur": f"Mês atual ({ym_label(cur_ym)})",
-        "prev": ym_label(prev_ym),
-        "prev2": ym_label(prev2_ym),
-        "antes": f"Antes de {ym_label(prev2_ym)}",
-        "sem": "Sem data de aplicação",
-    }
+    if multi:       # período: relativo ao mês da venda (ganhos) ou da perda (perdidos)
+        cat_labels = {"cur": "No mesmo mês", "prev": "1 mês antes", "prev2": "2 meses antes",
+                      "antes": "Mais de 2 meses antes", "sem": "Sem data de aplicação"}
+    else:
+        cat_labels = {
+            "cur": f"Mês atual ({ym_label(cur_ym)})",
+            "prev": ym_label(prev_ym),
+            "prev2": ym_label(prev2_ym),
+            "antes": f"Antes de {ym_label(prev2_ym)}",
+            "sem": "Sem data de aplicação",
+        }
 
     def pct(v, total, casas=0):
         if not total:
@@ -674,8 +695,8 @@ def gerar_report(cur_ym: str) -> dict:
 
     turmas = B["turmas"]
     return {
-        "ok": True, "mes": cur_ym, "updatedAt": agora_brasil().isoformat(),
-        "crn": crn.versao(), "carimbo": carimbo(),
+        "ok": True, "mes": cur_ym, "mesIni": ini_ym, "updatedAt": agora_brasil().isoformat(),
+        "crn": crn.versao(), "carimbo": carimbo(ini_ym, cur_ym),
         "lean": ser(D["LEAN"]), "ces": ser(D["CES"]),
         "turmas": {"lean": [t for t in turmas if t["produto"] == "LEAN"],
                    "ces": [t for t in turmas if t["produto"] == "CES"]},
@@ -746,7 +767,7 @@ def report():
     if not API_TOKEN:
         return jsonify({"ok": False, "error": "PIPEDRIVE_TOKEN não configurado."}), 500
     try:
-        return jsonify(gerar_report(mes_pedido()))
+        return jsonify(gerar_report(*periodo_pedido()))
     except Exception as e:
         print("[/api/report]", repr(e))
         return jsonify({"ok": False, "error": str(e)}), 500

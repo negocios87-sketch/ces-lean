@@ -300,7 +300,9 @@ tr.outros-hidden{display:none!important}
     </div>
   </div>
   <div class="tb-right">
-    <select id="selMes" onchange="onMesChange()" style="background:#2d4459;border:1px solid rgba(255,255,255,.18);border-radius:6px;color:#fff;font-family:'DM Sans',sans-serif;font-size:.75rem;padding:6px 10px;cursor:pointer;outline:none"></select>
+    <select id="selMesIni" onchange="onMesIniChange()" title="Mês inicial (só meses fechados). Deixe em branco para ver só o mês final." style="background:#2d4459;border:1px solid rgba(255,255,255,.18);border-radius:6px;color:#fff;font-family:'DM Sans',sans-serif;font-size:.75rem;padding:6px 10px;cursor:pointer;outline:none"></select>
+    <span class="tb-meta">até</span>
+    <select id="selMes" onchange="onMesChange()" title="Mês final" style="background:#2d4459;border:1px solid rgba(255,255,255,.18);border-radius:6px;color:#fff;font-family:'DM Sans',sans-serif;font-size:.75rem;padding:6px 10px;cursor:pointer;outline:none"></select>
     <span class="tb-meta" id="tbMeta">—</span>
     <button class="tbtn" onclick="openHistorico()">📋 Histórico</button>
     <button class="tbtn-pdf" id="btnPdf" onclick="gerarPDF()" disabled>🖨 PDF</button>
@@ -371,30 +373,37 @@ tr.outros-hidden{display:none!important}
 <script>
 let DATA=null, PROD='lean', MES_FILTRO=null;
 
-/* ── Preenche seletor de meses ── */
+/* ── Preenche seletores de mês (mês inicial: só fechados; mês final: até o atual, em Brasília) ── */
+let MES_INI='';
+function mesAtualBR(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date()).substring(0,7);}
+function listaMeses(){ // Jan/2026 até o mês atual
+  const atual=mesAtualBR(), out=[]; let y=2026, m=1;
+  while(`${y}-${String(m).padStart(2,'0')}`<=atual){out.push(`${y}-${String(m).padStart(2,'0')}`);m++;if(m>12){m=1;y++;}}
+  return out;
+}
 function buildMesSelector(){
   const sel=document.getElementById('selMes');
-  const now=new Date();
-  const start=new Date(2026,0,1); // Jan/2026
-  const meses=[];
-  const d=new Date(start);
-  while(d<=now){
-    const ym=d.toISOString().substring(0,7);
-    meses.push(ym);
-    d.setMonth(d.getMonth()+1);
-  }
-  sel.innerHTML=meses.reverse().map(ym=>{
-    const[y,m]=ym.split('-');
-    const nome=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'][+m-1]+'/'+y;
-    return`<option value="${ym}">${nome}</option>`;
-  }).join('');
-  // Seleciona mês atual por padrão
-  sel.value=now.toISOString().substring(0,7);
+  sel.innerHTML=listaMeses().reverse().map(ym=>`<option value="${ym}">${fmtM(ym)}</option>`).join('');
+  sel.value=mesAtualBR();   // mês atual por padrão
   MES_FILTRO=sel.value;
+  buildMesIni();
 }
-
+function buildMesIni(){
+  // Só meses anteriores ao final = só meses fechados
+  const ini=document.getElementById('selMesIni');
+  const fim=document.getElementById('selMes').value;
+  const opts=listaMeses().filter(ym=>ym<fim).reverse();
+  ini.innerHTML='<option value="">Mês inicial: —</option>'+opts.map(ym=>`<option value="${ym}">${fmtM(ym)}</option>`).join('');
+  ini.value=opts.includes(MES_INI)?MES_INI:'';
+  MES_INI=ini.value;
+}
 function onMesChange(){
   MES_FILTRO=document.getElementById('selMes').value;
+  buildMesIni();
+  loadData();
+}
+function onMesIniChange(){
+  MES_INI=document.getElementById('selMesIni').value;
   loadData();
 }
 const charts={};
@@ -405,6 +414,7 @@ const fmtN = n=>Math.round(n).toLocaleString('pt-BR');
 const fmtW = w=>{const[,m,d]=w.split('-');return`${d}/${m}`;};
 const fmtD = d=>{const[,,day]=d.split('-');return String(+day);};
 const fmtM = ym=>{if(!ym)return'—';const[y,mo]=ym.split('-');return['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'][+mo-1]+'/'+y;};
+const fmtP = d=>(d&&d.mesIni&&d.mesIni!==d.mes)?`${fmtM(d.mesIni)} a ${fmtM(d.mes)}`:fmtM(d&&d.mes);
 const esc  = s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 
 const C={lean:'#4a6fa5',lean2:'#7096c4',ces:'#0e7490',ces2:'#06b6d4'};
@@ -810,7 +820,7 @@ function render(){
   const d=DATA[PROD];
   const col=color(PROD),col2=color2(PROD);
   const lbl=PROD==='lean'?'Lean Governance':'CES';
-  const mes=fmtM(DATA.mes);
+  const mes=fmtP(DATA);
   const ts=new Date(DATA.updatedAt).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
   const badgeClass=PROD==='lean'?'badge-lean':'badge-ces';
   const divClass=PROD==='lean'?'div-lean':'div-ces';
@@ -1078,7 +1088,7 @@ function renderAnalitica(){
 
   const col  = PROD==='lean'?'#4a6fa5':'#0e7490';
   const lbl  = PROD==='lean'?'Lean Governance':'CES';
-  const mes  = fmtM(DATA.mes);
+  const mes  = fmtP(DATA);
   const an   = pd.perdidos?.analitica;
   const totPerdidos = pd.perdidos?.total||0;
 
@@ -1576,7 +1586,7 @@ function buildPrintHtml(snap){
     const pd   = d[prod];
     if(!pd) return '';
     const{criados,ganhos,perdidos} = pd;
-    const mes = fmtM2(d.mes);
+    const mes = (d.mesIni&&d.mesIni!==d.mes?fmtM2(d.mesIni)+" a "+fmtM2(d.mes):fmtM2(d.mes));
 
     // ── helpers de bloco ──────────────────────────────────────
     const kpi = (l,v,s) => `
@@ -1880,7 +1890,7 @@ async function loadData(){
   const err=document.getElementById('errBanner');
   err.style.display='none';
   try{
-    const r=await fetch(`/api/report?mes=${MES_FILTRO||''}`);
+    const r=await fetch(`/api/report?mes=${MES_FILTRO||''}&mes_ini=${MES_INI||''}`);
     const j=await r.json();
     if(!j.ok)throw new Error(j.error);
     DATA=j;render();renderAnalitica();updateCmpBtn();
@@ -1910,7 +1920,7 @@ function renderLeads(){
   const pd=DATA[PROD];
   const leads=(pd?.criados?.leads)||[];
   const lbl=PROD==='lean'?'Lean Governance':'CES';
-  const mes=fmtM(DATA.mes);
+  const mes=fmtP(DATA);
 
   // filtro
   const q=LEADS_Q.toLowerCase().trim();
