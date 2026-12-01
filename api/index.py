@@ -295,12 +295,26 @@ def carregar_turmas() -> list[dict]:
 
 
 # ── Busca ─────────────────────────────────────────────────────
-def leads_desde(ini: date) -> list[dict]:
+MAX_MESES = 4   # tamanho máximo do período (a função da Vercel estoura memória/tempo acima disso)
+
+
+def leads_desde(ini: date, janelas_: list | None = None) -> list[dict]:
     """Universo LD1 (filtro de leads), só os deals atualizados desde ini.
     Quem aplicou a partir de ini foi atualizado a partir de ini: o universo do período não muda,
     e a busca não traz o ano inteiro (que estourava a memória da função)."""
     desde = datetime.combine(ini, datetime.min.time(), tzinfo=TZ_BR).astimezone(timezone.utc)
-    return pipedrive.deals(filter_id=filtro("leads"), updated_since=desde.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    params = dict(filter_id=filtro("leads"), updated_since=desde.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if not janelas_:
+        return pipedrive.deals(**params)
+    # Página a página: guarda só quem aplicou dentro das janelas usadas pelo painel,
+    # em vez de segurar na memória todos os deals atualizados desde ini (derrubava a função).
+    out = []
+    for pagina in pipedrive._paginas(f"{pipedrive._base('v2')}/deals", params):
+        for d in pagina:
+            a = data_aplicacao(d)
+            if a and any(i <= a <= f for i, f in janelas_):
+                out.append(d)
+    return out
 
 
 def carregar(cur_ym: str, ini_ym: str):
@@ -311,7 +325,7 @@ def carregar(cur_ym: str, ini_ym: str):
     weeks = semanas()
     per = janelas(mes_ini, mes_fim, weeks)
     with ThreadPoolExecutor(max_workers=8) as ex:
-        f_leads = ex.submit(leads_desde, min(i for i, _ in per))           # LD1 (filtro de leads)
+        f_leads = ex.submit(leads_desde, min(i for i, _ in per), per)           # LD1 (filtro de leads)
         f_ganhos = ex.submit(buscar, pipedrive.ganhos_do_periodo, per)
         f_perd = ex.submit(buscar, pipedrive.perdidos_do_periodo, per)
         f_usu = ex.submit(pipedrive.usuarios)
@@ -337,7 +351,8 @@ def periodo_pedido() -> tuple[str, str]:
     senão o painel mostra só o mês final, como sempre."""
     fim = mes_pedido()
     ini = request.args.get("mes_ini") or ""
-    if re.fullmatch(r"\d{4}-\d{2}", ini) and ini < fim and ini < ym(hoje_brasil()):
+    if (re.fullmatch(r"\d{4}-\d{2}", ini) and ini < fim and ini < ym(hoje_brasil())
+            and ini >= add_months(fim, -(MAX_MESES - 1))):
         return ini, fim
     return fim, fim
 
